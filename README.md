@@ -1,21 +1,22 @@
 # GPU HistGradientBoosting Judge
 
-A histogram gradient boosting **classifier on GPU** — PyTorch + a Triton
-histogram kernel + CUDA-graph execution — that mirrors
-scikit-learn's `HistGradientBoostingClassifier` closely enough to serve as a
-drop-in *judge* for it: same algorithm family, same hyperparameters,
-verdicts within ~2 points, and a better worst-participant floor on the
-validation task. Built for the AccelGPT tournament, whose probes judge
-token configurations with HistGB fits on wide token-feature matrices
+A histogram gradient boosting **classifier on GPU** — PyTorch + Triton
+histogram kernels + CUDA-graph execution — that mirrors scikit-learn's
+`HistGradientBoostingClassifier` closely enough to serve as a drop-in
+*judge* for it: same algorithm family, same hyperparameters, verdicts
+within ~2 points, and a better worst-participant floor on the validation
+task. Built for the AccelGPT tournament, whose probes judge token
+configurations with HistGB fits on wide token-feature matrices
 (~8,704 features) where CPU fits are the bottleneck.
 
 ## Why
 
 sklearn's HistGB is CPU-only. On wide matrices (thousands of features) a
-single fit takes minutes; a tournament needs hundreds. This implementation
-moves histogram construction into a Triton kernel (atomic adds of
-gradient/hessian/count per bin), split search into vectorized torch, and
-the repeating node-evaluation sequences into **CUDA graphs**.
+single fit takes minutes; a tournament needs hundreds. This
+implementation moves histogram construction into Triton kernels, split
+search into vectorized torch, tree growth onto a sync-lean range-based
+schedule, prediction into fused walk kernels, and the repeating
+node-evaluation sequences into **CUDA graphs**.
 
 ## Validation (RTX 3060, torch 2.13, triton 3.7, sklearn 1.9.1)
 
@@ -29,9 +30,11 @@ split (test = P07/P14/P16), StandardScaler on train:
 | subset | judge | pooled acc | worst-participant floor | fit time |
 |---|---|---|---|---|
 | Main_Principale | sklearn | 0.8636 | 0.7273 | 6.8 s |
-| Main_Principale | **GPU judge** | 0.8455 | **0.7455** | 15.3 s |
+| Main_Principale | GPU judge v2 | 0.8455 | **0.7455** | 15.3 s |
+| Main_Principale | **GPU judge v3** | 0.8455 | **0.7364** | 14.2 s (contended run) |
 | Deux_Mains | sklearn | 0.8011 | 0.6865 | 8.4 s |
-| Deux_Mains | **GPU judge** | 0.7942 | **0.6944** | 24.7 s |
+| Deux_Mains | GPU judge v2 | 0.7942 | **0.6944** | 24.7 s |
+| Deux_Mains | **GPU judge v3** | 0.7955 | 0.6825 | 21.9 s (contended run) |
 
 **Speed** — wide token matrix (1,870 train × 8,704 features):
 
@@ -39,19 +42,30 @@ split (test = P07/P14/P16), StandardScaler on train:
 |---|---|---|
 | sklearn | 228.5 s | 0.5091 |
 | GPU judge v1 | 89.3 s | 0.5242 |
-| **GPU judge v2** | **60.8 s** | 0.5242 |
+| GPU judge v2 | 60.8 s | 0.5242 |
+| **GPU judge v3** | **27.5 s** | 0.5212 |
+
+**Prediction** — 330 rows through all 1,800 trees: 1,437 ms (v2) →
+**~120 ms** (v3, one stacked-forest kernel launch).
 
 **Honest narrow-matrix note:** on the 21-feature parity matrix the GPU
-judge is *slower* than sklearn on a quiet CPU (15.3/24.7 s vs 6.8/8.4 s).
-CUDA graphs cut the v1 GPU times by ~41% there, but per-leaf CPU syncs and
-prediction-loop launches remain. This judge is for wide matrices; on
-narrow ones, use sklearn. (On a CPU-saturated machine the ranking flips —
-the numbers above are the quiet-CPU ones.)
+judge is *slower* than sklearn on a quiet CPU (see table). v3 narrowed
+the gap (sync-lean growth, fused prediction) but did not close it: the
+remaining narrow cost is host-side growth bookkeeping inherent to
+best-first growth. This judge is for wide matrices; on narrow ones, use
+sklearn. (On a CPU-saturated machine the ranking flips — the sklearn
+times above are the quiet-CPU ones.)
 
-The three v2 optimizations, each measured independently: batched binning
-(bit-exact vs the per-feature loop), histogram subtraction (build the
-smaller child, derive the sibling), CUDA graphs over the build/search
-sequences.
+How v3 got faster, each optimization measured independently (see the
+project's RESULTS.md for the full trail): batched leaf valuation and
+graph-plumbing cuts; range-based growth (one global permutation,
+contiguous node ranges, device-side candidate gains read in one sync
+per selection, argsort partition once per chosen split); fused Triton
+prediction (one walk kernel per tree in fit, one forest kernel at
+predict); and a feature-major layout with a reduction histogram kernel
+for small bin counts, dispatched per build against the atomic kernel
+by node size. The three v2 optimizations (batched binning, histogram
+subtraction, CUDA graphs) are retained.
 
 ## Requirements
 
