@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+data/
+parity_results.json
+speed_results.json
+*.log
