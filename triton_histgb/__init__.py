@@ -22,9 +22,15 @@ Two backends, one sklearn-style surface:
   The extension compiles on first fit(); importing this package
   never compiles anything. Toolchain discovery is documented in
   triton_histgb._cuda_build.
+
+- tune -- floor-first grid search over either backend
+  (triton_histgb.tuning): GroupKFold when groups are given, scored
+  by the worst group's accuracy by default.
 """
 
 from gpu_hgb import GPUHistGB
+
+from triton_histgb.tuning import TuneResult, tune
 
 try:
     from gpu_hgb_cuda import GPUHistGBCuda
@@ -36,6 +42,6 @@ try:
 
     __version__ = version("triton-histgb")
 except Exception:  # not installed (e.g. running from a source checkout)
-    __version__ = "0.2.0"
+    __version__ = "0.3.0"
 
-__all__ = ["GPUHistGB", "GPUHistGBCuda", "__version__"]
+__all__ = ["GPUHistGB", "GPUHistGBCuda", "tune", "TuneResult", "__version__"]

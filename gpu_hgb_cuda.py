@@ -19,6 +19,14 @@ Two modes, one codebase (Gabriel's two-branch decision, 2026-12-05):
                    sparse path. Judged by the BENCH_RIVALS table, not
                    by parity.
 
+v5 adds, inside optimized mode only, multiclass='softmax': all K
+classes' gradients are computed ONCE per iteration from the shared
+iteration-start scores and one tree per class is grown from them
+(Jacobi updates -- the LightGBM / XGBoost multiclass structure),
+vs multiclass='sequential', which recomputes each
+class's gradients from the current scores after the previous
+class's tree of the same iteration has been applied.
+
 Binning is gpu_hgb v3's exact torch implementation (quantile
 thresholds with torch.quantile-compatible interpolation), shared by
 both modes.
@@ -91,7 +99,7 @@ class GPUHistGBCuda:
                  min_child_weight=1.0, max_bins=255, mode='faithful',
                  use_bundling=True, device='cuda:0', device_binning=True,
                  device_growth=False, shard_devices=None,
-                 deterministic=True):
+                 deterministic=True, multiclass=None):
         assert mode in ('faithful', 'optimized'), mode
         self.max_iter = max_iter
         self.learning_rate = learning_rate
@@ -114,6 +122,21 @@ class GPUHistGBCuda:
         # +4-10% fit time (RESULTS_CUDA_V4). The research copy in
         # cuda/ keeps the historical default False.
         self.deterministic = deterministic
+        # v5: multiclass construction (only optimized mode has the
+        # choice; faithful keeps the sequential sklearn order).
+        # Default (None) resolves to 'sequential' for faithful and
+        # 'softmax' for optimized: the v5 enlarged exam (RESULTS_
+        # CUDA_V5.md) put softmax first on the tuning floor and the
+        # confirmation split did not contradict it, so softmax is
+        # the shipped optimized construction; lambda / mcw defaults
+        # are unchanged from v4 (1.0 / 1.0).
+        assert multiclass in (None, 'sequential', 'softmax'), multiclass
+        if multiclass is None:
+            multiclass = 'sequential' if mode == 'faithful' else 'softmax'
+        if mode == 'faithful':
+            assert multiclass == 'sequential', \
+                'faithful is sequential by definition'
+        self.multiclass = multiclass
         if mode == 'faithful':
             self.min_samples_leaf = 20 if min_samples_leaf is None else min_samples_leaf
             self.l2_regularization = 0.0
@@ -224,6 +247,10 @@ class GPUHistGBCuda:
             return self._fit_sharded(
                 X, y_enc, K, Xb, skip, yt, use_bundled, total_width,
                 b_of_t, b_off_t, b_start_t)
+        if self.multiclass == 'softmax' and K > 1:
+            return self._fit_softmax(
+                X, y_enc, K, Xb, skip, yt, use_bundled, total_width,
+                b_of_t, b_off_t, b_start_t)
         out = _ext().fit_forest(
             Xb.contiguous(), self.n_bins_.to(torch.int32).contiguous(),
             skip.contiguous(), yt,
@@ -235,6 +262,76 @@ class GPUHistGBCuda:
             int(self.device_growth), bool(self.deterministic))
         (self._feat, self._thr, self._left, self._right, self._val,
          self._leaf, self.init_scores_) = out
+        return self
+
+    def _fit_softmax(self, X, y_enc, K, Xb, skip, yt, use_bundled,
+                     total_width, b_of_t, b_off_t, b_start_t):
+        """v5: true softmax multiclass (optimized mode only).
+
+        Per boosting iteration, ALL classes' gradients/hessians are
+        computed once from the frozen iteration-start scores and one
+        tree per class is grown from those shared gradients (Jacobi
+        updates), via the same grow_class_trees frozen-score path the
+        two-GPU sharded mode uses, here on a single device with the
+        full class list. The forest is assembled in canonical
+        (iter, class) order, so predict is unchanged.
+        """
+        ext = _ext()
+        dev = self.device
+        n = X.shape[0]
+        NMAX = max(2, 2 * self.max_leaf_nodes)
+        T = self.max_iter * K
+        nb32 = self.n_bins_.to(torch.int32).contiguous()
+        with torch.cuda.device(dev):
+            if self.maxb_ >= 2:
+                nz = ext.build_nz(Xb.contiguous(), skip, b_of_t,
+                                  bool(use_bundled))
+                nz = tuple(t.contiguous() for t in nz)
+                pre = 1 if nz[0].numel() > 0 else 0
+            else:
+                empty = torch.empty(0, dtype=torch.int32, device=dev)
+                emptyu = torch.empty(0, dtype=torch.uint8, device=dev)
+                nz, pre = (empty, emptyu, empty, empty), 0
+        cnt = np.bincount(y_enc, minlength=K).astype(np.float64)
+        init = np.log(cnt / cnt.sum()).astype(np.float32)
+        scores = np.repeat(init[None, :], n, axis=0)
+        feat = np.zeros((T, NMAX), np.int32)
+        thr = np.zeros((T, NMAX), np.int32)
+        left = np.zeros((T, NMAX), np.int32)
+        right = np.zeros((T, NMAX), np.int32)
+        val = np.zeros((T, NMAX), np.float32)
+        leaf = np.zeros((T, NMAX), np.int32)
+        classes = list(range(K))
+        for it in range(self.max_iter):
+            with torch.cuda.device(dev):
+                frozen = torch.as_tensor(scores, dtype=torch.float32,
+                                         device=dev)
+                out = ext.grow_class_trees(
+                    Xb.contiguous(), nb32.contiguous(), skip.contiguous(),
+                    yt, frozen, classes, K,
+                    self.max_leaf_nodes, self.max_depth,
+                    self.min_samples_leaf,
+                    float(self.learning_rate), float(self.l2_regularization),
+                    float(self.min_child_weight), self._use_mcw,
+                    self._use_sparse, b_of_t, b_off_t, b_start_t,
+                    int(total_width), bool(use_bundled),
+                    nz[0], nz[1], nz[2], nz[3], pre,
+                    bool(self.deterministic))
+            ft, tt, lt, rt, vt, lf = [t.cpu().numpy() for t in out[:6]]
+            delta = out[6].cpu().numpy()
+            for j, k in enumerate(classes):
+                base = it * K + k
+                feat[base] = ft[j]; thr[base] = tt[j]
+                left[base] = lt[j]; right[base] = rt[j]
+                val[base] = vt[j]; leaf[base] = lf[j]
+            scores += delta
+        self._feat = torch.as_tensor(feat, device=dev)
+        self._thr = torch.as_tensor(thr, device=dev)
+        self._left = torch.as_tensor(left, device=dev)
+        self._right = torch.as_tensor(right, device=dev)
+        self._val = torch.as_tensor(val, device=dev)
+        self._leaf = torch.as_tensor(leaf, device=dev)
+        self.init_scores_ = torch.as_tensor(init, device=dev)
         return self
 
     def _fit_sharded(self, X, y_enc, K, Xb, skip, yt, use_bundled,

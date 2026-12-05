@@ -126,6 +126,33 @@ proba = clf.predict_proba(X_test)
 (The implementation modules also ship at top level, so the legacy
 `from gpu_hgb import GPUHistGB` import keeps working.)
 
+## Tuning
+
+`tune` grid-searches hyperparameters **floor first**: with
+participant ids in `groups`, cross-validation is GroupKFold (every
+fold holds out whole participants) and each configuration is scored
+by its worst held-out participant's accuracy — a judge is only as
+good as its worst participant. Pooled accuracy is reported in the
+table, never optimized by default (`scoring='pooled'` or
+`'balanced'` if you want otherwise). All fits run deterministically,
+so configurations are compared bit-for-bit.
+
+```python
+from triton_histgb import tune
+
+res = tune(X, y, groups=participants)  # default grid: 24 configs, floor-scored
+res.best_params_      # winning hyperparameters
+res.best_estimator_   # winner refit on all data
+res.cv_results_       # per-config floor / Q1 / pooled table
+```
+
+The default grid (λ ∈ {0.1, 1, 10} × min_child_weight ∈ {1, 5} ×
+learning_rate ∈ {0.05, 0.1} × max_iter ∈ {200, 300}) comes from the
+v5 exam: λ barely moves the score, and min_child_weight is the
+dangerous axis — on sparse wide matrices (token counts), mcw ≥ 20
+collapsed pooled accuracy to chance, so `tune` warns if a grid
+combines mcw ≥ 20 with a sparse-wide matrix. Pass `param_grid=` to
+override, `estimator='triton'` to tune the Triton judge instead.
 ## Validation — Triton judge (RTX 3060, torch 2.13, triton 3.7, sklearn 1.9.1)
 
 **Parity** — same MalWear setup as above:
