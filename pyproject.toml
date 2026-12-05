@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "triton-histgb"
+version = "0.1.0"
+description = "Histogram gradient boosting classifier on GPU (PyTorch + Triton) mirroring sklearn's HistGradientBoostingClassifier"
+readme = "README.md"
+license = "MIT"
+authors = [
+    { name = "Gabriel Aubin-Moreau" },
+]
+requires-python = ">=3.10"
+keywords = ["gradient-boosting", "gpu", "triton", "histogram", "classifier"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "numpy",
+    "torch",
+    "triton",
+]
+
+[project.optional-dependencies]
+test = [
+    "scikit-learn",
+    "pytest",
+]
+cuda = [
+    # Optional compiled-CUDA accelerator (hgb_cuda). Not part of the core
+    # wheel: it needs nvcc at build time. See the project's cuda/ folder.
+]
+
+[project.urls]
+Homepage = "https://github.com/AccidentalGenius101/triton-histgb"
+Repository = "https://github.com/AccidentalGenius101/triton-histgb"
+
+[tool.setuptools]
+py-modules = ["gpu_hgb"]
+packages = ["triton_histgb"]

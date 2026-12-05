@@ -18,6 +18,39 @@ search into vectorized torch, tree growth onto a sync-lean range-based
 schedule, prediction into fused walk kernels, and the repeating
 node-evaluation sequences into **CUDA graphs**.
 
+## Installation
+
+From GitHub (current):
+
+```bash
+pip install git+https://github.com/AccidentalGenius101/triton-histgb
+```
+
+From PyPI (once published):
+
+```bash
+pip install triton-histgb
+```
+
+Requires an NVIDIA GPU, Python 3.10+, and CUDA-enabled `torch`; `triton`
+compiles its kernels at import, so no CUDA toolkit / nvcc is needed for
+the core package. (A compiled-CUDA accelerator exists in the project's
+`cuda/` folder as an optional extra; it is not part of this wheel.)
+
+## Usage
+
+```python
+from triton_histgb import GPUHistGB
+
+clf = GPUHistGB(max_iter=300, learning_rate=0.1, max_depth=6)  # sklearn-style API
+clf.fit(X_train, y_train)
+pred = clf.predict(X_test)
+proba = clf.predict_proba(X_test)
+```
+
+(The implementation module also ships at top level, so the legacy
+`from gpu_hgb import GPUHistGB` import keeps working.)
+
 ## Validation (RTX 3060, torch 2.13, triton 3.7, sklearn 1.9.1)
 
 Hyperparameters everywhere: `max_iter=300, learning_rate=0.1, max_depth=6,
@@ -76,7 +109,7 @@ subtraction, CUDA graphs) are retained.
 ## Quickstart
 
 ```python
-from gpu_hgb import GPUHistGB
+from triton_histgb import GPUHistGB
 
 clf = GPUHistGB(max_iter=300, learning_rate=0.1, max_depth=6)  # sklearn-like API
 clf.fit(X_train, y_train)
