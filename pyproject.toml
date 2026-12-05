@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "triton-histgb"
-version = "0.1.0"
-description = "Histogram gradient boosting classifier on GPU (PyTorch + Triton) mirroring sklearn's HistGradientBoostingClassifier"
+version = "0.2.0"
+description = "GPU histogram gradient boosting classifier mirroring sklearn's HistGradientBoostingClassifier: a Triton judge and a compiled-CUDA judge with faithful (parity) and optimized modes plus bit-identical deterministic fits"
 readme = "README.md"
 license = "MIT"
 authors = [
     { name = "Gabriel Aubin-Moreau" },
 ]
 requires-python = ">=3.10"
-keywords = ["gradient-boosting", "gpu", "triton", "histogram", "classifier"]
+keywords = ["gradient-boosting", "gpu", "triton", "cuda", "histogram", "classifier"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
@@ -29,8 +29,16 @@ test = [
     "pytest",
 ]
 cuda = [
-    # Optional compiled-CUDA accelerator (hgb_cuda). Not part of the core
-    # wheel: it needs nvcc at build time. See the project's cuda/ folder.
+    # Support for the compiled-CUDA accelerator (gpu_hgb_cuda): the
+    # extension is built on first fit() from the shipped _hgb_cuda.cu.
+    # These wheels provide the runtime/cccl headers+libs and ninja;
+    # NOTE the nvcc driver itself is NOT in any wheel (verified
+    # 12.9.86) -- building also needs a system CUDA toolkit or a
+    # CUDA_HOME / dev toolchain. See triton_histgb._cuda_build.
+    "ninja",
+    "nvidia-cuda-nvcc-cu12>=12.9",
+    "nvidia-cuda-runtime-cu12",
+    "nvidia-cuda-cccl-cu12",
 ]
 
 [project.urls]
@@ -38,5 +46,8 @@ Homepage = "https://github.com/AccidentalGenius101/triton-histgb"
 Repository = "https://github.com/AccidentalGenius101/triton-histgb"
 
 [tool.setuptools]
-py-modules = ["gpu_hgb"]
+py-modules = ["gpu_hgb", "gpu_hgb_cuda"]
 packages = ["triton_histgb"]
+
+[tool.setuptools.package-data]
+triton_histgb = ["_hgb_cuda.cu"]
